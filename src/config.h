@@ -19,14 +19,17 @@
 #define WIFI_SWITCH_PIN 16
 #define BROWSER_BUTTON_PIN 17
 #define LONG_PRESS_MS 800
+#define BUTTON_DEBOUNCE_MS 30UL
 #define PLAY_DOUBLE_CLICK_MS 400
 #define WIFI_SWITCH_POLL_MS 250UL
 #define SEEK_STEP_SECONDS 10
+#define SEEK_REPEAT_MS 500UL  // przy dalszym trzymaniu NEXT/PREV kolejne przewinięcie co tyle ms
 #define STATE_SAVE_INTERVAL_MS 12000UL
 #define APPROXIMATE_MP3_BYTES_PER_SECOND 16000UL  // fallback (128 kbps), gdy nagłówek MP3 nieczytelny
 #define UI_ANIMATIONS 1
 #define UI_FRAME_INTERVAL_MS 40UL
-#define UI_TRANSITION_MS 240UL
+#define UI_TRANSITION_MS 280UL
+#define UI_TRANSITION_FRAME_MS 15UL  // odstęp klatek w trakcie przejścia (i tak ogranicza go I2C, ~26 ms/klatkę)
 #define UI_VOLUME_OVERLAY_MS 1500UL
 #define UI_TOAST_MS 1200UL
 #define FW_VERSION "1.3"

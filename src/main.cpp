@@ -109,8 +109,6 @@ void setup() {
 			1,
 			&wifiTaskHandle,
 			0);
-
-	buttonsAttachInterrupts();
 }
 
 void loop() {

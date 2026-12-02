@@ -43,8 +43,9 @@ void enterBrowser() {
 		browserOffset = 0;
 	}
 	xSemaphoreGive(stateMutex);
-	setScreen(SCREEN_BROWSER);
+	// Najpierw lista, potem ekran — animacja wjazdu pokazuje już właściwą zawartość.
 	refreshBrowser();
+	setScreen(SCREEN_BROWSER);
 }
 
 void moveBrowserSelection(int direction) {

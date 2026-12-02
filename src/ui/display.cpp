@@ -11,7 +11,17 @@
 // Czcionki *_tf mają tylko Latin-1 — polskie ogonki (poza ó) się nie wyświetlą.
 
 static U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, U8X8_PIN_NONE);
-static volatile uint32_t screenTransitionStart = 0;
+
+// Przejście między ekranami: stary obraz wyjeżdża, nowy wjeżdża z boku. Bufor SSD1306 to
+// 8 stron × 128 kolumn (bajt = 8 pikseli w pionie), więc przesunięcie w poziomie to memcpy.
+static constexpr size_t FRAME_BYTES = 128 * 64 / 8;
+static uint8_t lastSentFrame[FRAME_BYTES];   // ostatnio wysłana klatka
+static uint8_t transitionFrom[FRAME_BYTES];  // zamrożony obraz sprzed zmiany ekranu
+static uint8_t composeScratch[FRAME_BYTES];
+static bool haveLastFrame = false;
+static uint32_t transitionStart = 0;
+static bool transitionActive = false;
+static int8_t transitionDirection = 1;  // 1: nowy ekran wjeżdża z prawej, -1: z lewej
 
 // Nakładka na środku ekranu: głośność albo toast. Nowe wywołanie zastępuje poprzednie.
 enum OverlayKind : uint8_t { OVERLAY_VOLUME, OVERLAY_TOAST };
@@ -31,9 +41,8 @@ void displayBegin() {
 }
 
 void setScreen(Screen nextScreen) {
-	if (currentScreen == nextScreen) return;
+	// Animację uruchamia uiTask, gdy pierwszy raz narysuje nowy ekran.
 	currentScreen = nextScreen;
-	screenTransitionStart = millis();
 }
 
 void showVolumeOverlay() {
@@ -596,34 +605,87 @@ void drawSplash(uint32_t now) {
 	u8g2.sendBuffer();
 }
 
-void drawScreenTransition(uint32_t now) {
-	if (!UI_ANIMATIONS || screenTransitionStart == 0) return;
-	uint32_t elapsed = now - screenTransitionStart;
-	if (elapsed >= UI_TRANSITION_MS) return;
-	uint8_t remaining = static_cast<uint8_t>(128 - (elapsed * 128 / UI_TRANSITION_MS));
-	u8g2.setDrawColor(0);
-	u8g2.drawBox(0, 0, remaining, 64);
-	u8g2.setDrawColor(1);
+// Składa w buforze U8g2 klatkę przejścia: świeżo narysowany nowy ekran + zamrożony stary.
+static void composeScreenTransition(uint32_t now) {
+	if (!transitionActive) return;
+	uint32_t elapsed = now - transitionStart;
+	if (elapsed >= UI_TRANSITION_MS) {
+		transitionActive = false;
+		return;
+	}
+	// Ease-out cubic: szybki start, miękkie hamowanie.
+	float t = static_cast<float>(elapsed) / UI_TRANSITION_MS;
+	float inv = 1.0f - t;
+	int shift = static_cast<int>((1.0f - inv * inv * inv) * 128.0f + 0.5f);
+	if (shift <= 0) shift = 1;  // pierwsza klatka już coś przesuwa
+	if (shift >= 128) return;
+
+	uint8_t *buffer = u8g2.getBufferPtr();
+	memcpy(composeScratch, buffer, FRAME_BYTES);
+	for (int page = 0; page < 8; ++page) {
+		uint8_t *out = buffer + page * 128;
+		const uint8_t *oldRow = transitionFrom + page * 128;
+		const uint8_t *newRow = composeScratch + page * 128;
+		if (transitionDirection > 0) {
+			// stary w lewo, nowy z prawej
+			memcpy(out, oldRow + shift, 128 - shift);
+			memcpy(out + 128 - shift, newRow, shift);
+		} else {
+			// stary w prawo, nowy z lewej
+			memcpy(out, newRow + 128 - shift, shift);
+			memcpy(out + shift, oldRow, 128 - shift);
+		}
+	}
 }
 
 void uiTask(void *parameter) {
 	(void)parameter;
+	Screen drawnScreen = currentScreen;
+	TickType_t lastWake = xTaskGetTickCount();
 	for (;;) {
 		uint32_t now = millis();
 		if (otaInProgress) {
 			drawOta(now);
+			haveLastFrame = false;
 		} else if (sdMissing) {
 			drawNoSd(now);
+			haveLastFrame = false;
 		} else if (!uiReady) {
 			drawSplash(now);
+			haveLastFrame = false;
 		} else {
-			bool drew = currentScreen == SCREEN_BROWSER ? drawBrowser() : drawNowPlaying();
+			Screen screen = currentScreen;
+			bool drew = screen == SCREEN_BROWSER ? drawBrowser() : drawNowPlaying();
 			if (drew) {
+				if (screen != drawnScreen) {
+					// Start animacji od pierwszej klatki nowego ekranu — zmiana w trakcie
+					// trwającego przejścia startuje od tego, co aktualnie widać.
+					if (UI_ANIMATIONS && haveLastFrame) {
+						memcpy(transitionFrom, lastSentFrame, FRAME_BYTES);
+						transitionDirection = screen == SCREEN_BROWSER ? 1 : -1;
+						transitionStart = now;
+						transitionActive = true;
+					}
+					drawnScreen = screen;
+				}
+				composeScreenTransition(now);
 				drawOverlay(now);
-				drawScreenTransition(now);  // musi być przed sendBuffer()
 				u8g2.sendBuffer();
+				memcpy(lastSentFrame, u8g2.getBufferPtr(), FRAME_BYTES);
+				haveLastFrame = true;
 			}
 		}
-		vTaskDelay(pdMS_TO_TICKS(UI_FRAME_INTERVAL_MS));
+		// W trakcie przejścia klatki tak szybko, jak pozwala I2C; poza nim stałe tempo.
+		uint32_t interval = transitionActive ? UI_TRANSITION_FRAME_MS : UI_FRAME_INTERVAL_MS;
+		TickType_t period = pdMS_TO_TICKS(interval);
+		if (period == 0) period = 1;
+		TickType_t nowTicks = xTaskGetTickCount();
+		if (nowTicks - lastWake >= period) {
+			// Klatka trwała dłużej niż okres — nie nadrabiamy, tylko oddajemy CPU.
+			lastWake = nowTicks;
+			vTaskDelay(1);
+		} else {
+			vTaskDelayUntil(&lastWake, period);
+		}
 	}
 }

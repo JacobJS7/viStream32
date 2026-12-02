@@ -35,7 +35,7 @@ Firmware is split into modules under `src/` (includes are relative to `src/`, e.
 | `audio/mp3_info` | MP3 metadata without decoding: ID3v2/ID3v1 title/artist, first frame (bitrate/sample rate), Xing/Info/VBRI (frame count, TOC) |
 | `storage/sd_fs` | path helpers, `scanDirectory`, `removePathRecursive` |
 | `storage/persistence` | NVS (`Preferences`): settings, resume state, `requestStateSave` / `persistencePoll` |
-| `input/buttons` | ISRs and button logic (`buttonsPoll`) |
+| `input/buttons` | polled, software-debounced button logic (`buttonsPoll`) |
 | `ui/display` | U8g2, `uiTask`, all `draw*` screens, `setScreen` |
 | `ui/browser` | OLED file-browser navigation |
 | `net/wifi_ap` | AP on/off from the switch, `wifiTask` |
@@ -48,9 +48,9 @@ Key pieces:
 
 **Tasks / cores**
 - `audioFeedTask` (Core 1): reads 512-byte chunks from the open SD `File f` and feeds `mp3.write()` while `mp3.availableForWrite() > 512`. On EOF it calls `handleTrackEnd()` (applies repeat/shuffle/auto-next). This loop must never be blocked for long — audio glitches otherwise.
-- `uiTask` (Core 0): redraws the OLED every `UI_FRAME_INTERVAL_MS` (40 ms) using full-buffer U8g2. Screens are a state machine (`Screen` enum: `SCREEN_BROWSER`, `SCREEN_NOWPLAYING`; splash shown until `uiReady`). Change screens only via `setScreen()` so transitions animate. Animations are time-based (`millis()`), not frame-count based. A centered overlay (volume bar or a short toast) is drawn on top of either screen via `showVolumeOverlay()` / `showToast(literal, icon)`. Icons are drawn with U8g2 primitives (`icon*` helpers in `display.cpp`), no bitmaps; each `draw*` function documents its Y zones. UI text is English; fonts are Latin-1 only.
+- `uiTask` (Core 0): redraws the OLED every `UI_FRAME_INTERVAL_MS` (40 ms) using full-buffer U8g2. Screens are a state machine (`Screen` enum: `SCREEN_BROWSER`, `SCREEN_NOWPLAYING`; splash shown until `uiReady`). Change screens only via `setScreen()`; `uiTask` notices the change on the first frame of the new screen and plays a horizontal push transition (old frame buffer slides out, new slides in; frames every `UI_TRANSITION_FRAME_MS` while it runs). Animations are time-based (`millis()`), not frame-count based. A centered overlay (volume bar or a short toast) is drawn on top of either screen via `showVolumeOverlay()` / `showToast(literal, icon)`. Icons are drawn with U8g2 primitives (`icon*` helpers in `display.cpp`), no bitmaps; each `draw*` function documents its Y zones. UI text is English; fonts are Latin-1 only.
 - `wifiTask` (Core 0): AP (`configuredSsid`/`configuredPassword` from NVS) and `WebServer` on port 80; the only place that reacts to the Wi-Fi switch pin. mDNS (`MDNS_HOSTNAME`, `http://vistream32.local`) is started/stopped in `applyWifiHardwareState()` alongside the AP. The web server is started/stopped together with the AP — calling `WebServer::begin()` while Wi-Fi is off asserts in lwIP.
-- Arduino `loop()`: button handling (ISR-set flags → debounced press/long-press/double-click logic), battery ADC sampling, periodic NVS state save.
+- Arduino `loop()`: button handling (pins polled every ~10 ms, debounced by `BUTTON_DEBOUNCE_MS`; no interrupts — contact bounce on the old ISR flags caused phantom presses), battery ADC sampling, periodic NVS state save.
 
 **Synchronization** — three FreeRTOS mutexes:
 - `audioMutex`: guards `mp3` decoder calls and `currentGain`.
@@ -70,8 +70,8 @@ Key pieces:
 - The web page (HTML/CSS/JS in one file) is `src/web/index.html`, embedded into the firmware by `board_build.embed_txtfiles` and referenced in `net/web_server.cpp` as `_binary_src_web_index_html_start`. If the file is renamed/moved, update both `platformio.ini` and that symbol. `test/vistream32-ui.html` is only a mockup.
 - Routes are registered in `registerWebRoutes()`: `/status` (JSON), `/play`, `/pause`, `/next`, `/prev`, `/mode`, `/playFile`, `/volume`, `/seek`, `/files`, `/download`, `/upload`, `/delete`, `/mkdir`, `/config` (GET/POST). Path args are URL-decoded via `getDecodedPathArg()`.
 
-**Buttons** (all `INPUT_PULLUP`, active LOW, interrupts on CHANGE)
-- NEXT/PREV: short = next/prev track (or move selection in browser), long (`LONG_PRESS_MS`) = seek ±10 s; pressed while PLAY is held = volume up/down.
+**Buttons** (all `INPUT_PULLUP`, active LOW, polled)
+- NEXT/PREV: short = next/prev track (or move selection in browser), long (`LONG_PRESS_MS`) = seek ±10 s, fired as soon as the threshold is reached and repeated every `SEEK_REPEAT_MS` while held; pressed while PLAY is held = volume up/down, fired on press (also if PLAY is pressed just after NEXT/PREV, before release).
 - PLAY: single click = play/pause (or select entry in browser), double click = cycle mode (Normal → Shuffle → Repeat One → Repeat All), long press = stop.
 - BROWSER: toggles browser / now-playing.
 
