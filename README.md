@@ -48,7 +48,7 @@
 - Boot splash, "No SD card" and firmware-update screens
 - Battery and Wi-Fi client indicators
 
-**Web interface** (Wi-Fi access point, `http://192.168.4.1/`)
+**Web interface** (Wi-Fi access point, `http://vistream32.local/` or `http://192.168.4.1/`)
 - Remote control: play/pause, next/previous, mode, volume, seek
 - File manager: browse, upload, download and delete files, create folders
 - Wi-Fi settings (SSID / password)
@@ -213,7 +213,7 @@ The case has openings for:
 ### Updating over Wi-Fi
 
 1. Build with `pio run`. The output is `.pio/build/esp32doit-devkit-v1/firmware.bin`, or use the `.bin` from a GitHub release.
-2. Turn the Wi-Fi switch on, connect to the device's access point and open `http://192.168.4.1/`.
+2. Turn the Wi-Fi switch on, connect to the device's access point and open `http://vistream32.local/` or `http://192.168.4.1/`.
 3. In **Network → Firmware**, choose the `.bin` file and click **Update**. Progress is shown on the page and on the OLED, and the player restarts when the update is done.
 
 Only `firmware.bin` is used for OTA. `bootloader.bin` and `partitions.bin` are only for USB flashing.
@@ -239,7 +239,14 @@ Switch Wi-Fi on (DIP switch 2) and connect to the access point:
 - **SSID:** `vistream32`
 - **Password:** `vistream1234`
 
-Then open `http://192.168.4.1/`. You can change the SSID and password on that page.
+Then open **`http://vistream32.local/`**. You can change the SSID and password on that page.
+
+The `.local` name is announced over mDNS. It works out of the box on:
+- Windows 10/11;
+- macOS and iOS;
+- Linux with Avahi.
+
+Some Android browsers don't resolve `.local` names. In that case use the IP address **`http://192.168.4.1/`**, which always works. The hostname is set by `MDNS_HOSTNAME` in `src/config.h`.
 
 ## Screens
 

@@ -1,5 +1,6 @@
 #include "net/wifi_ap.h"
 #include <WiFi.h>
+#include <ESPmDNS.h>
 #include "config.h"
 #include "state.h"
 #include "net/web_server.h"
@@ -15,7 +16,14 @@ void applyWifiHardwareState(bool enabled) {
 		Serial.print("AP IP: ");
 		Serial.println(WiFi.softAPIP());
 		webServerStart();
+		if (MDNS.begin(MDNS_HOSTNAME)) {
+			MDNS.addService("http", "tcp", 80);
+			Serial.println("mDNS: http://" MDNS_HOSTNAME ".local");
+		} else {
+			Serial.println("mDNS: start nieudany");
+		}
 	} else {
+		MDNS.end();
 		webServerStop();
 		WiFi.softAPdisconnect(true);
 		WiFi.mode(WIFI_OFF);

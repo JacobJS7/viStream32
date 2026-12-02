@@ -29,13 +29,15 @@
 #define UI_TRANSITION_MS 240UL
 #define UI_VOLUME_OVERLAY_MS 1500UL
 #define UI_TOAST_MS 1200UL
-#define FW_VERSION "1.2"
+#define FW_VERSION "1.3"
 #define BATTERY_WARNING_VOLTAGE 3.4f
 #define DEFAULT_GAIN 0.005f
 #define MAX_GAIN 0.05f
 #define GAIN_STEP 0.0025f
 #define WIFI_AP_SSID "vistream32"
 #define WIFI_AP_PASSWORD "vistream1234"
+// Nazwa mDNS: strona dostępna pod http://<MDNS_HOSTNAME>.local
+#define MDNS_HOSTNAME "vistream32"
 
 
 // Kalibracja procentu baterii do wyświetlania (dopasuj pod realne napięcia)
