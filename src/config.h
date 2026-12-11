@@ -34,7 +34,7 @@
 #define UI_TRANSITION_FRAME_MS 15UL  // odstęp klatek w trakcie przejścia (i tak ogranicza go I2C, ~26 ms/klatkę)
 #define UI_VOLUME_OVERLAY_MS 1500UL
 #define UI_TOAST_MS 1200UL
-#define FW_VERSION "1.3"
+#define FW_VERSION "1.4"
 #define BATTERY_WARNING_VOLTAGE 3.4f
 #define BATTERY_WARNING_HYSTERESIS 0.1f  // ostrzeżenie gaśnie dopiero powyżej progu + tyle V
 #define BATTERY_SMOOTHING 0.3f           // waga nowego pomiaru (0..1) w średniej kroczącej
