@@ -127,8 +127,7 @@ void webNext() {
 		webServer.send(409, "text/plain", "No playlist");
 		return;
 	}
-	closeTrack();
-	advanceTrack();
+	advanceTrack();  // openTrack() sam zamyka bieżący plik
 	setScreen(SCREEN_NOWPLAYING);
 	webServer.send(200, "text/plain", "OK");
 }
@@ -138,7 +137,6 @@ void webPrev() {
 		webServer.send(409, "text/plain", "No playlist");
 		return;
 	}
-	closeTrack();
 	retreatTrack();
 	setScreen(SCREEN_NOWPLAYING);
 	webServer.send(200, "text/plain", "OK");
@@ -406,22 +404,44 @@ void webFiles() {
 	String path = getDecodedPathArg("path");
 	if (path.length() == 0) path = "/";
 	if (!path.startsWith("/")) path = "/" + path;
+	// Jak w pozostałych handlerach: bez ".." (wyjście poza katalog / nietypowe ścieżki).
+	if (path.indexOf("..") >= 0) {
+		webServer.send(400, "application/json", "{\"error\":\"invalid path\"}");
+		return;
+	}
 	std::vector<DirectoryEntry> entries;
 	if (!scanDirectory(path.c_str(), entries)) {
 		webServer.send(404, "application/json", "{\"error\":\"directory not found\"}");
 		return;
 	}
 
-	String json = "[";
+	// Odpowiedź wysyłana kawałkami (chunked) zamiast jednego String na cały folder —
+	// przy setkach plików jeden duży bufor fragmentował stertę.
+	webServer.setContentLength(CONTENT_LENGTH_UNKNOWN);
+	webServer.send(200, "application/json", "");
+	String chunk;
+	chunk.reserve(WEB_FILES_CHUNK_BYTES + 128);
+	chunk = "[";
 	for (size_t index = 0; index < entries.size(); ++index) {
 		const DirectoryEntry &entry = entries[index];
-		if (index > 0) json += ",";
-		json += "{\"name\":\"" + jsonEscape(entry.name) + "\",\"isDirectory\":";
-		json += entry.isDirectory ? "true" : "false";
-		json += ",\"size\":" + String(entry.size) + "}";
+		if (index > 0) chunk += ",";
+		chunk += "{\"name\":\"";
+		chunk += jsonEscape(entry.name);
+		chunk += "\",\"isDirectory\":";
+		chunk += entry.isDirectory ? "true" : "false";
+		chunk += ",\"size\":";
+		chunk += String(entry.size);
+		chunk += "}";
+		if (chunk.length() >= WEB_FILES_CHUNK_BYTES) {
+			webServer.sendContent(chunk);
+			chunk = "";
+		}
 	}
-	json += "]";
-	webServer.send(200, "application/json", json);
+	chunk += "]";
+	webServer.sendContent(chunk);
+	webServer.sendContent("");  // koniec odpowiedzi chunked
+	Serial.printf("[files] %s: %u wpisów, freeHeap=%u maxBlock=%u\n", path.c_str(),
+			static_cast<unsigned>(entries.size()), ESP.getFreeHeap(), ESP.getMaxAllocHeap());
 }
 
 void webDownload() {
@@ -446,7 +466,7 @@ void webDownload() {
 	}
 
 	String fileName = path.substring(path.lastIndexOf('/') + 1);
-	String contentType = (fileName.endsWith(".mp3") || fileName.endsWith(".MP3")) ? "audio/mpeg" : "application/octet-stream";
+	String contentType = hasMp3Extension(fileName) ? "audio/mpeg" : "application/octet-stream";
 	webServer.sendHeader("Content-Disposition", "attachment; filename=\"" + fileName + "\"");
 	webServer.setContentLength(fileSize);
 	webServer.send(200, contentType, "");

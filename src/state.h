@@ -45,7 +45,9 @@ extern volatile bool otaInProgress;
 extern volatile uint8_t otaProgress;          // 0..100
 extern volatile uint32_t otaWrittenKb;        // do ekranu OTA
 extern volatile uint32_t otaTotalKb;          // 0 = nieznany
-extern float batteryVoltage;
+extern float batteryVoltage;                  // wygładzone napięcie ogniwa [V]
+extern volatile uint8_t batteryPercent;       // 0..100 wg krzywej Li-ion
+extern volatile bool batteryLow;              // poniżej BATTERY_WARNING_VOLTAGE (z histerezą)
 
 // --- Wi-Fi ---
 extern bool wifiApEnabled;

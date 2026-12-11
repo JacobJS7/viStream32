@@ -7,6 +7,7 @@
 #include "state.h"
 #include "storage/sd_fs.h"
 #include "storage/persistence.h"
+#include "storage/sd_monitor.h"
 #include "ui/display.h"
 #include "audio/mp3_info.h"
 
@@ -18,6 +19,7 @@ static uint8_t filebuff[512];
 static size_t shuffleCursor = 0;
 static uint32_t trackPositionBaseSec = 0;
 static uint32_t playbackReferenceMillis = 0;
+static uint8_t readErrorStreak = 0;  // kolejne nieudane odczyty SD (tylko audioFeedTask)
 
 bool playerBegin() {
 	audio.setPins(I2S_BCLK, I2S_LRC, I2S_DOUT);
@@ -108,22 +110,30 @@ void restorePosition(uint32_t positionSec) {
 	resetPlaybackPosition(positionSec);
 }
 
-bool openTrack(size_t idx) {
+bool openTrack(size_t idx, bool flushDecoder) {
 	if (tracks.empty()) return false;
 	if (idx >= tracks.size()) idx = 0;
 
 	xSemaphoreTake(audioMutex, portMAX_DELAY);
 	xSemaphoreTake(sdMutex, portMAX_DELAY);
 	if (f) f.close();
+	readErrorStreak = 0;  // licznik dotyczy pliku; chroniony sdMutex jak w audioFeedTask
 	Serial.print("Otwieram: ");
 	Serial.println(tracks[idx]);
 	f = SD.open(tracks[idx].c_str());
 	bool opened = f;
+	bool isMp3 = false;
 	if (opened) {
 		// Metadane (ID3, bitrate, Xing/VBRI); plik zostaje ustawiony na pierwszej
 		// ramce audio, więc dekoder nie dostaje tagów ani okładki.
-		readMp3Info(f, trackInfo, APPROXIMATE_MP3_BYTES_PER_SECOND);
-		mp3.flush();
+		// Brak ramki MPEG (pusty/uszkodzony plik) = plik odrzucony, żeby nie grać ciszy.
+		isMp3 = readMp3Info(f, trackInfo, APPROXIMATE_MP3_BYTES_PER_SECOND);
+		if (!isMp3) f.close();
+	}
+	if (isMp3) {
+		// Ręczna zmiana: wyrzucamy bufor, żeby nowy utwór zagrał od razu. Przy naturalnym
+		// końcu bufor zostaje — w nim jest końcówka poprzedniego utworu.
+		if (flushDecoder) mp3.flush();
 		currentTrackDurationSec = trackInfo.durationSec;
 		currentTrackTitle = trackInfo.title;
 		currentTrackArtist = trackInfo.artist;
@@ -136,20 +146,109 @@ bool openTrack(size_t idx) {
 		Serial.println("Nie można otworzyć pliku");
 		return false;
 	}
-	Serial.printf("MP3: %s %u kbps %u Hz %s, czas %u s, start audio %u\n",
-			trackInfo.valid ? "OK" : "estymata", trackInfo.bitrateKbps, trackInfo.sampleRate,
+	if (!isMp3) {
+		Serial.println("Brak ramki MP3 — plik pusty lub uszkodzony");
+		return false;
+	}
+	Serial.printf("MP3: %u kbps %u Hz %s, czas %u s, start audio %u\n",
+			trackInfo.bitrateKbps, trackInfo.sampleRate,
 			trackInfo.vbr ? "VBR" : "CBR", currentTrackDurationSec, trackInfo.audioStart);
 	resetPlaybackPosition();
 	return true;
 }
 
-bool loadPlaylistFromDirectory(const String &path, size_t selectedIndex) {
+enum PlayResult : uint8_t {
+	PLAY_OK,          // utwór otwarty
+	PLAY_END,         // koniec listy (bez zawijania)
+	PLAY_UNREADABLE,  // żaden z próbowanych plików nie dał się otworzyć
+};
+
+// Przesuwa currentTrack o jeden w kierunku `direction` (+1 / -1), wg shuffleOrder gdy
+// shuffle jest włączony. wrap = false: na końcu listy zwraca false zamiast zawinąć.
+// Wymaga stateMutex.
+static bool stepTrackIndex(int direction, bool wrap) {
+	bool shuffled = shuffleEnabled && !shuffleOrder.empty();
+	size_t count = shuffled ? shuffleOrder.size() : tracks.size();
+	size_t cursor = shuffled ? shuffleCursor : currentTrack;
+	if (count == 0) return false;
+	if (direction > 0) {
+		if (cursor + 1 >= count && !wrap) return false;
+		cursor = (cursor + 1) % count;
+	} else {
+		if (cursor == 0 && !wrap) return false;
+		cursor = cursor == 0 ? count - 1 : cursor - 1;
+	}
+	if (shuffled) {
+		shuffleCursor = cursor;
+		currentTrack = shuffleOrder[cursor];
+	} else {
+		currentTrack = cursor;
+	}
+	return true;
+}
+
+// Otwiera currentTrack; gdy się nie da, idzie dalej w kierunku `direction`.
+// Najwyżej tracks.size() prób, więc nie zapętli się na liście samych złych plików.
+// Wymaga stateMutex.
+static PlayResult openTrackSkippingBad(int direction, bool wrap, bool flushDecoder = true) {
+	for (size_t attempt = 0; attempt < tracks.size(); ++attempt) {
+		if (openTrack(currentTrack, flushDecoder)) return PLAY_OK;
+		Serial.printf("Pomijam plik: %s\n", tracks[currentTrack].c_str());
+		if (!stepTrackIndex(direction, wrap)) return PLAY_END;
+	}
+	return PLAY_UNREADABLE;
+}
+
+// step = true: najpierw krok o jeden utwór, potem otwarcie z pomijaniem złych plików.
+// Gdy nic się nie otworzyło (np. wyjęta karta), wraca na utwór sprzed próby — wznowienie
+// (NVS, Play po włożeniu karty) dotyczy wtedy utworu, który grał, a nie przypadkowego.
+// Wymaga stateMutex.
+static PlayResult moveAndOpen(int direction, bool wrap, bool step, bool flushDecoder = true) {
+	size_t trackBefore = currentTrack;
+	size_t cursorBefore = shuffleCursor;
+	PlayResult result = PLAY_END;
+	if (!step || stepTrackIndex(direction, wrap)) {
+		result = openTrackSkippingBad(direction, wrap, flushDecoder);
+	}
+	if (result == PLAY_UNREADABLE) {
+		currentTrack = trackBefore;
+		shuffleCursor = cursorBefore;
+	}
+	return result;
+}
+
+// Wznawia odtwarzanie po udanym otwarciu albo zatrzymuje je (z toastem, gdy pliki
+// były nieczytelne). flushDecoder = false przy naturalnym końcu utworu: zatrzymanie
+// nie ucina końcówki ostatniego utworu. Wymaga stateMutex.
+static void applyPlayResult(PlayResult result, bool flushDecoder = true) {
+	if (result == PLAY_OK) {
+		xSemaphoreTake(audioMutex, portMAX_DELAY);
+		playbackStopped = false;
+		playbackPaused = false;
+		mp3.unpause();
+		xSemaphoreGive(audioMutex);
+		return;
+	}
+	stopAtEnd(flushDecoder);
+	if (result == PLAY_UNREADABLE) {
+		Serial.println("Brak czytelnych plików — zatrzymano");
+		showToast("READ ERROR");
+		sdReportError();  // sd_monitor sprawdzi, czy karta w ogóle odpowiada
+	}
+}
+
+bool loadPlaylistFromDirectory(const String &path, size_t selectedIndex, const String &preferredName) {
 	std::vector<DirectoryEntry> entries;
 	if (!scanDirectory(path.c_str(), entries)) return false;
 
 	std::vector<String> playlist;
+	bool preferredFound = false;
 	for (const DirectoryEntry &entry : entries) {
 		if (!entry.isDirectory && !entry.isParent) {
+			if (!preferredFound && preferredName.length() > 0 && entry.name == preferredName) {
+				selectedIndex = playlist.size();
+				preferredFound = true;
+			}
 			playlist.push_back(joinPath(path, entry.name));
 		}
 	}
@@ -161,16 +260,15 @@ bool loadPlaylistFromDirectory(const String &path, size_t selectedIndex) {
 	tracks = playlist;
 	currentTrack = selectedIndex;
 	if (shuffleEnabled) rebuildShuffleOrder(currentTrack);
-	bool opened = openTrack(currentTrack);
-	if (opened) {
-		xSemaphoreTake(audioMutex, portMAX_DELAY);
-		playbackStopped = false;
-		playbackPaused = false;
-		mp3.unpause();
-		xSemaphoreGive(audioMutex);
+	PlayResult result = moveAndOpen(1, true, false);
+	if (result == PLAY_OK) {
+		applyPlayResult(result);
+	} else if (result == PLAY_UNREADABLE) {
+		showToast("READ ERROR");
+		sdReportError();
 	}
 	xSemaphoreGive(stateMutex);
-	return opened;
+	return result == PLAY_OK;
 }
 
 bool playFileFromPath(const String &filePath) {
@@ -203,69 +301,55 @@ void advanceTrack() {
 		xSemaphoreGive(stateMutex);
 		return;
 	}
-	if (shuffleEnabled && !shuffleOrder.empty()) {
-		shuffleCursor = (shuffleCursor + 1) % shuffleOrder.size();
-		currentTrack = shuffleOrder[shuffleCursor];
-	} else {
-		currentTrack = (currentTrack + 1) % tracks.size();
-	}
-	openTrack(currentTrack);
-	xSemaphoreTake(audioMutex, portMAX_DELAY);
-	playbackStopped = false;
-	playbackPaused = false;
-	mp3.unpause();
-	xSemaphoreGive(audioMutex);
+	applyPlayResult(moveAndOpen(1, true, true));
 	xSemaphoreGive(stateMutex);
 	requestStateSave();
 }
 
-void stopAtEnd() {
+void stopAtEnd(bool flushDecoder) {
 	xSemaphoreTake(audioMutex, portMAX_DELAY);
-	mp3.flush();
-	mp3.pause();
+	if (flushDecoder) {
+		mp3.flush();
+		mp3.pause();
+	}
+	// Bez flush dekoder dogrywa to, co ma w buforze, a potem gra ciszę. Nic go już nie
+	// karmi (audioFeedTask pomija stan stopped), a Play ze stopu robi openTrack() z flush.
 	playbackStopped = true;
 	playbackPaused = true;
 	xSemaphoreGive(audioMutex);
 	requestStateSave();
 }
 
-void handleTrackEnd() {
-	if (repeatMode == REPEAT_ONE) {
-		xSemaphoreTake(stateMutex, portMAX_DELAY);
-		openTrack(currentTrack);
-		xSemaphoreGive(stateMutex);
-		return;
-	}
-
-	if (shuffleEnabled && !shuffleOrder.empty()) {
-		if (shuffleCursor + 1 < shuffleOrder.size()) {
-			advanceTrack();
-		} else if (repeatMode == REPEAT_ALL) {
-			xSemaphoreTake(stateMutex, portMAX_DELAY);
-			rebuildShuffleOrder(currentTrack);
-			xSemaphoreGive(stateMutex);
-			advanceTrack();
-		} else {
-			stopAtEnd();
-		}
-		return;
-	}
-
-	if (currentTrack + 1 < tracks.size()) {
-		advanceTrack();
-	} else if (repeatMode == REPEAT_ALL) {
-		advanceTrack();  // (ostatni + 1) % size == 0
-	} else {
-		stopAtEnd();
-	}
-}
-
-void closeTrack() {
+void closeTrackFile() {
 	xSemaphoreTake(audioMutex, portMAX_DELAY);
 	xSemaphoreTake(sdMutex, portMAX_DELAY);
 	if (f) f.close();
 	xSemaphoreGive(sdMutex);
 	xSemaphoreGive(audioMutex);
+}
+
+// Koniec utworu (EOF albo utwór porzucony po błędach odczytu). Nieczytelne pliki są
+// pomijane; w trybie Normal po ostatnim utworze odtwarzanie się zatrzymuje.
+void handleTrackEnd() {
+	xSemaphoreTake(stateMutex, portMAX_DELAY);
+	PlayResult result;
+	if (tracks.empty()) {
+		result = PLAY_END;
+	} else if (repeatMode == REPEAT_ONE && openTrack(currentTrack, false)) {
+		result = PLAY_OK;
+	} else {
+		// REPEAT_ONE trafia tu tylko, gdy bieżący plik przestał się otwierać — idzie dalej.
+		bool wrap = repeatMode != REPEAT_OFF;
+		if (repeatMode == REPEAT_ALL && shuffleEnabled && !shuffleOrder.empty() &&
+			shuffleCursor + 1 >= shuffleOrder.size()) {
+			rebuildShuffleOrder(currentTrack);  // nowa kolejność na kolejny obieg
+		}
+		// Bez flush: końcówka poprzedniego utworu zostaje w buforze dekodera i jest dograna.
+		result = moveAndOpen(1, wrap, true, false);
+	}
+	applyPlayResult(result, false);
+	xSemaphoreGive(stateMutex);
+	requestStateSave();
 }
 
 void retreatTrack() {
@@ -274,36 +358,26 @@ void retreatTrack() {
 		xSemaphoreGive(stateMutex);
 		return;
 	}
-	if (shuffleEnabled && !shuffleOrder.empty()) {
-		shuffleCursor = shuffleCursor == 0 ? shuffleOrder.size() - 1 : shuffleCursor - 1;
-		currentTrack = shuffleOrder[shuffleCursor];
-	} else {
-		currentTrack = currentTrack == 0 ? tracks.size() - 1 : currentTrack - 1;
-	}
-	openTrack(currentTrack);
-	xSemaphoreTake(audioMutex, portMAX_DELAY);
-	playbackStopped = false;
-	playbackPaused = false;
-	mp3.unpause();
-	xSemaphoreGive(audioMutex);
+	applyPlayResult(moveAndOpen(-1, true, true));
 	xSemaphoreGive(stateMutex);
 	requestStateSave();
 }
 
 void togglePlayPause() {
 	if (playbackStopped) {
-		if (!openTrack(currentTrack)) return;
-		xSemaphoreTake(audioMutex, portMAX_DELAY);
-		playbackStopped = false;
-		playbackPaused = false;
-		mp3.unpause();
-		xSemaphoreGive(audioMutex);
+		xSemaphoreTake(stateMutex, portMAX_DELAY);
+		if (!tracks.empty()) applyPlayResult(moveAndOpen(1, true, false));
+		xSemaphoreGive(stateMutex);
 		return;
 	}
 
+	// Przy pauzie: utrwala bieżącą pozycję w currentPositionSec (potem update nic nie liczy).
 	updatePlaybackPosition();
 	xSemaphoreTake(audioMutex, portMAX_DELAY);
 	if (playbackPaused) {
+		// Nowy punkt odniesienia od pozycji z pauzy — inaczej czas pauzy doliczyłby się
+		// do pozycji. Przed zdjęciem flagi pauzy, żeby inne taski nie policzyły ze starym.
+		resetPlaybackPosition(currentPositionSec);
 		mp3.unpause();
 		playbackPaused = false;
 	} else {
@@ -406,12 +480,30 @@ void audioFeedTask(void *parameter) {
 				mp3.write(filebuff, len);
 				fedData = true;
 			}
-			if (len != (int)sizeof(filebuff)) {
+			if (len == (int)sizeof(filebuff)) {
+				readErrorStreak = 0;
+				continue;
+			}
+			if (f.position() >= f.size()) {
 				f.close();
+				readErrorStreak = 0;
 				reachedEnd = true;
 				Serial.println("Koniec utworu: zamknięto plik SD");
 				break;
 			}
+			// Krótszy odczyt przed końcem pliku = błąd karty. Ponawiamy w kolejnym obiegu
+			// (po ~10 ms); gdy odczyt nie posuwa się dalej kilka razy z rzędu — porzucamy utwór.
+			readErrorStreak = len > 0 ? 0 : readErrorStreak + 1;
+			Serial.printf("Błąd odczytu SD: %d B w %u/%u (próba %u/%u)\n", len,
+					static_cast<unsigned>(f.position()), static_cast<unsigned>(f.size()),
+					readErrorStreak, TRACK_READ_RETRIES);
+			if (readErrorStreak >= TRACK_READ_RETRIES) {
+				f.close();
+				readErrorStreak = 0;
+				reachedEnd = true;
+				Serial.println("Porzucam utwór po błędach odczytu");
+			}
+			break;
 		}
 		xSemaphoreGive(sdMutex);
 		xSemaphoreGive(audioMutex);

@@ -97,11 +97,9 @@ static void handleSkipButton(Button &button, ButtonEdge edge, int direction, uin
 		moveBrowserSelection(direction);
 	} else if (direction > 0) {
 		Serial.println("Przycisk NEXT: pomijanie utworu");
-		closeTrack();
-		advanceTrack();
+		advanceTrack();  // openTrack() sam zamyka bieżący plik
 	} else {
 		Serial.println("Przycisk PREV: poprzedni utwór");
-		closeTrack();
 		retreatTrack();
 	}
 }
@@ -137,6 +135,19 @@ static void handlePlayButton(ButtonEdge edge, uint32_t now) {
 
 void buttonsPoll(unsigned long nowMs) {
 	uint32_t now = static_cast<uint32_t>(nowMs);
+
+	// Brak karty SD (ekran No SD): stan przycisków dalej śledzony, ale bez akcji.
+	// Wciśnięcia trwające w tej chwili są „zużyte”, żeby puszczenie po powrocie karty nic nie zrobiło.
+	if (sdMissing) {
+		Button *all[] = {&playButton, &nextButton, &prevButton, &browserButton};
+		for (Button *button : all) {
+			updateButton(*button, now);
+			if (button->pressed) button->consumed = true;
+		}
+		if (playButton.pressed) playModifierUsed = true;
+		playClickPending = false;
+		return;
+	}
 
 	// PLAY najpierw, żeby NEXT/PREV widziały jego aktualny stan w tym samym cyklu.
 	handlePlayButton(updateButton(playButton, now), now);

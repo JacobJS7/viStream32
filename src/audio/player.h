@@ -8,14 +8,19 @@
 bool playerBegin();
 void audioFeedTask(void *parameter);
 
-bool loadPlaylistFromDirectory(const String &path, size_t selectedIndex);
+// preferredName: nazwa pliku do zagrania; gdy jest w folderze, ma pierwszeństwo przed selectedIndex.
+bool loadPlaylistFromDirectory(const String &path, size_t selectedIndex, const String &preferredName = String());
 bool playFileFromPath(const String &filePath);
-bool openTrack(size_t idx);
-void closeTrack();
+// flushDecoder = false przy naturalnym końcu utworu: końcówka poprzedniego utworu,
+// która jest jeszcze w buforze dekodera, zostaje odegrana (bez ucinania).
+bool openTrack(size_t idx, bool flushDecoder = true);
+// Zamyka plik bieżącego utworu (bez zmiany stanu odtwarzania). Przed SD.end().
+void closeTrackFile();
 void advanceTrack();
 void retreatTrack();
 void handleTrackEnd();
-void stopAtEnd();
+// flushDecoder = false: zatrzymuje bez wyrzucania bufora (końcówka utworu się dogrywa).
+void stopAtEnd(bool flushDecoder = true);
 void togglePlayPause();
 void stopPlayback();
 bool playlistEmpty();

@@ -30,6 +30,8 @@ volatile uint8_t otaProgress = 0;
 volatile uint32_t otaWrittenKb = 0;
 volatile uint32_t otaTotalKb = 0;
 float batteryVoltage = 4.2f;
+volatile uint8_t batteryPercent = 100;
+volatile bool batteryLow = false;
 
 bool wifiApEnabled = false;
 String configuredSsid;

@@ -220,12 +220,10 @@ static void iconWifi(int x, int y) {  // 13x7, fale nad punktem
 	u8g2.drawCircle(cx, cy, 6, U8G2_DRAW_UPPER_LEFT | U8G2_DRAW_UPPER_RIGHT);
 }
 
-static void iconBattery(int x, int y, float voltage) {  // 14x6
+static void iconBattery(int x, int y, uint8_t percent) {  // 14x6
 	u8g2.drawFrame(x, y, 12, 6);
 	u8g2.drawBox(x + 12, y + 1, 2, 4);
-	float pct = constrain((voltage - BATTERY_DISPLAY_EMPTY_V) /
-			(BATTERY_DISPLAY_FULL_V - BATTERY_DISPLAY_EMPTY_V), 0.0f, 1.0f);
-	int fillWidth = static_cast<int>(pct * 10 + 0.5f);
+	int fillWidth = (min<int>(percent, 100) * 10 + 50) / 100;
 	if (fillWidth > 0) u8g2.drawBox(x + 1, y + 1, fillWidth, 4);
 }
 
@@ -273,10 +271,9 @@ static void drawStatusBar(size_t trackIndex, size_t trackCount, uint32_t now) {
 	u8g2.drawStr(10, 7, counterText);
 
 	int x = 128;
-	bool batteryLow = batteryVoltage < BATTERY_WARNING_VOLTAGE;
 	bool blinkOff = batteryLow && ((now / 500) % 2 == 0);
 	x -= 14;
-	if (!blinkOff) iconBattery(x, 1, batteryVoltage);
+	if (!blinkOff) iconBattery(x, 1, batteryPercent);
 	if (isWifiClientConnected()) {
 		x -= 16;
 		iconWifi(x, 0);

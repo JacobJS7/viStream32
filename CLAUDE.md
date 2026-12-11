@@ -34,6 +34,7 @@ Firmware is split into modules under `src/` (includes are relative to `src/`, e.
 | `audio/player` | decoder objects, playlist, transport, volume, `audioFeedTask` |
 | `audio/mp3_info` | MP3 metadata without decoding: ID3v2/ID3v1 title/artist, first frame (bitrate/sample rate), Xing/Info/VBRI (frame count, TOC) |
 | `storage/sd_fs` | path helpers, `scanDirectory`, `removePathRecursive` |
+| `storage/sd_monitor` | card removal at runtime: `sdReportError()` → `sdMonitorPoll()` (in `loop()`) checks the card with a raw sector read; if it doesn't respond: `sdMissing` (No SD screen, buttons ignored), `SD.begin()` retried every `SD_RETRY_INTERVAL_MS` |
 | `storage/persistence` | NVS (`Preferences`): settings, resume state, `requestStateSave` / `persistencePoll` |
 | `input/buttons` | polled, software-debounced button logic (`buttonsPoll`) |
 | `ui/display` | U8g2, `uiTask`, all `draw*` screens, `setScreen` |
